@@ -1,0 +1,44 @@
+name: 退游提醒或自动暂停异常
+description: 反馈漏报、重复提醒、误判或构建问题
+title: "[反馈] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容会公开。请勿粘贴原始日志、路径、账号、余额、真实截图或模板。遇到误点，请先退出助手并手动核对时长。不要为了复现而开启计费。
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 使用的程序
+      options:
+        - 独立退游提醒（Reminder.cs）
+        - 自动暂停源码预览（Watch.cs）
+        - 本地模板或只读回放
+        - 无法确定或尚未构建
+    validations:
+      required: true
+  - type: dropdown
+    id: issue
+    attributes:
+      label: 遇到的情况
+      options:
+        - 构建或启动失败
+        - 没有提醒或重复提醒
+        - 重连后仍尝试操作
+        - 界面识别错误或被遮挡
+        - 诊断摘要异常
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 系统与显示设置
+      placeholder: 例如 Windows 11，125% 缩放，已开启系统通知
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 已发生的过程、预期和实际结果
+      description: 请用文字简述。如有必要，只摘录已核对的摘要分类和计数，省略个人信息。
+    validations:
+      required: true

@@ -14,3 +14,5 @@ shapes*.txt
 local-templates/
 *.png
 __pycache__/
+NN-Pause-summary*.txt
+退游诊断-*.txt

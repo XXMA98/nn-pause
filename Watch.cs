@@ -49,7 +49,7 @@ class Watch {
  return msg.Replace("\r"," ").Replace("\n"," ");
  }
  static string ErrorText(Exception e){
- return e.GetType().Name+" · "+(e.TargetSite==null?"未知位置":e.TargetSite.Name)+" · "+Safe(e.Message);
+ return e.GetType().Name+" · "+(e.TargetSite==null?"未知位置":e.TargetSite.Name);
  }
  static void Append(string path,string line){
  try{File.AppendAllText(path,line+Environment.NewLine,utf);}
@@ -109,31 +109,64 @@ class Watch {
  lock(logGate){
  WriteEvent("结束",outcome+" · 尝试 "+attemptNumber+" 轮 · 发出点击 "+clickCount+" 次，其中暂停 "+pauseCount+
  " 次 · 发出提醒="+reminder+" · 最后界面="+lastScene+" · 最后异常或中断="+(lastStop==""?"无":lastStop));
+ lastSummary=BuildSummary();
  casePath=caseId="";
  }}
  static string View(){
  return "窗口="+w+"×"+h+" · 识别比例="+S(100)+"% · 前台="+(GetForegroundWindow()==win)+
  " · 最小化="+IsIconic(win)+" · 遮挡检测次数="+blocked+" · 识别到="+String.Join(",",new System.Collections.Generic.List<string>(hits.Keys).ToArray());
  }
+ // No raw strings from reports, process metadata, paths, exception messages or UI status.
+ static string lastSummary="";
+ static string PublicResult(string value){
+ switch(value){
+ case "已发送暂停且界面确认":return "点击后界面确认";
+ case "界面已暂停，本轮未发送暂停":return "原已暂停";
+ case "已取消 · 游戏重新启动":return "重连取消";
+ case "已取消 · 按下 Esc":return "手动取消";
+ case "已取消 · NN 窗口已关闭或更换":return "窗口变化取消";
+ default:return "未确认";
+ }
+ }
+ static string PublicScene(string value){
+ switch(value){
+ case "部分区域被遮挡":return "有遮挡";
+ case "待手动确认":return "需手动确认";
+ case "等待时长明细收起":return "等待面板";
+ case "暂停时长":case "确定暂停":return "暂停按钮或对话框";
+ case "已完成":return "已显示开启时长";
+ case "结束游戏":case "结束列表加速":case "继续":case "停止加速并结束游戏 · 继续":return "结束加速";
+ case "展开管理":return "管理入口";
+ case "":return "尚未识别";
+ default:return "其他或未识别";
+ }
+ }
+ static string BuildSummary(){
+ return String.Format(System.Globalization.CultureInfo.InvariantCulture,
+ "NN 退游助手 {0} · 诊断摘要{1}触发方式：{2}{1}界面判断：{3}{1}最后场景：{4}{1}"+
+ "尝试轮数：{5}，发出点击：{6}，其中暂停：{7}{1}已请求提醒：{8}{1}未查询服务器余额。{1}",
+ VersionTag,Environment.NewLine,manualRound?"手动":"自动",PublicResult(outcome),
+ PublicScene(lastScene),attemptNumber,clickCount,pauseCount,reminder?"是":"否");
+ }
+ static string SummaryForExport(){
+ lock(logGate){
+ // Never substitute a previous report while a new operation is running.
+ return working||inRound||caseId!=""?"":lastSummary;
+ }}
  static void Export(){
  try{
- string text,name;
- lock(logGate){
- string[] list=Cases();
- name="退游诊断-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".txt";
- text="导出时状态 · "+status+" · "+Info()+Environment.NewLine+
- "正在处理="+inRound+" · 已连接="+connected+" · 当前启动="+runId+Environment.NewLine+
- "日志写入情况 · "+(writeFault==""?"未发现异常":writeFault)+Environment.NewLine;
- if(list.Length>0)text+=Environment.NewLine+File.ReadAllText(casePath!=""?casePath:list[0],utf);
- else text+=Environment.NewLine+"尚未记录退游，以下为本次启动事件。"+Environment.NewLine;
- text+=Environment.NewLine+"最近的连接及监测事件"+Environment.NewLine+String.Join(Environment.NewLine,context.ToArray());
+ string text=SummaryForExport();
+ if(text==""){
+ MessageBox.Show("本次启动后尚无可导出的已结束记录，或当前操作尚未结束。","退游诊断");
+ return;
  }
+ if(MessageBox.Show(text+Environment.NewLine+"仅保存上述摘要到本机，不会自动发送。是否继续？",
+ "预览诊断摘要",MessageBoxButtons.YesNo,MessageBoxIcon.Information,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
  using(SaveFileDialog dlg=new SaveFileDialog()){
- dlg.Title="保存最近一次退游诊断";dlg.FileName=name;dlg.DefaultExt="txt";dlg.Filter="文本文件|*.txt";
+ dlg.Title="保存退游诊断摘要";dlg.FileName="NN-Pause-summary.txt";dlg.DefaultExt="txt";dlg.Filter="文本文件|*.txt";
  dlg.InitialDirectory=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);dlg.RestoreDirectory=true;
- if(dlg.ShowDialog()==DialogResult.OK){
- File.WriteAllText(dlg.FileName,text,utf);Process.Start("notepad.exe","\""+dlg.FileName+"\"");
- }}
+ if(dlg.ShowDialog()==DialogResult.OK)File.WriteAllText(dlg.FileName,text,utf);
+ }
  }catch(Exception e){MessageBox.Show(ErrorText(e),"诊断导出失败");}
  }
  [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr a,IntPtr after,int x,int y,int cx,int cy,uint flags);
@@ -455,7 +488,7 @@ class Watch {
  if(pausedByUs&&!manualRound){
  countAuto++;
  lastResult=DateTime.Now.ToString("MM-dd HH:mm")+"  已自动暂停";
- try{File.AppendAllText("confirmed.log",DateTime.Now.ToString("s")+Environment.NewLine);}catch(Exception e){Log(e.Message);}
+ try{File.AppendAllText("confirmed.log",DateTime.Now.ToString("s")+Environment.NewLine);}catch(Exception e){Log("保存统计失败 · "+ErrorText(e));}
  if(successNotice)pendingTip="绝地求生已退出，NN 已显示「开启时长」。";
  }
  Log(pausedByUs?"暂停已确认":"时长已经暂停，无需操作");
@@ -633,6 +666,26 @@ dlgWideGo 517 505 42 22 130";
  Check(next.Count==expected.Count,"模板不完整");
  Check(next["pause"][6]!=next["off"][6]&&next["end"][6]!=next["start"][6],"冲突状态使用了相同模板");
  shapes=next;
+ }
+ static void TestPrivacy(){
+ const string marker="SYNTHETIC_PRIVATE_MARKER";
+ string payload=@"C:\Example\"+marker+Environment.NewLine+"已完成";
+ Check(!ErrorText(new IOException(payload)).Contains(marker),"异常文本泄漏");
+ Check(SummaryForExport()=="","未操作时不应导出");
+ status=nnVersion=lastScene=lastStop=writeFault=outcome=casePath=payload;
+ context.Enqueue(payload);
+ attemptNumber=2;clickCount=3;pauseCount=1;
+ lastSummary=BuildSummary();
+ string summary=SummaryForExport();
+ Check(!summary.Contains(marker)&&summary.Contains("未确认")&&summary.Contains("其他或未识别"),"摘要包含非白名单数据");
+ Check(summary.Contains("尝试轮数：2，发出点击：3，其中暂停：1"),"缺少操作计数");
+ caseId=payload;Check(SummaryForExport()=="","不得导出上一轮摘要");caseId="";
+ working=true;Check(SummaryForExport()=="","操作中不应导出");working=false;
+ inRound=true;Check(SummaryForExport()=="","处理中不应导出");inRound=false;
+ Check(PublicResult("已取消 · 游戏重新启动")=="重连取消"&&PublicScene("部分区域被遮挡")=="有遮挡","诊断分类错误");
+ Check(PublicResult("已发送暂停且界面确认"+payload)=="未确认","不接受附加文本");
+ lastSummary=casePath=lastScene=lastStop=status=nnVersion=writeFault=outcome="";
+ context.Clear();attemptNumber=clickCount=pauseCount=0;
  }
  static void TestSafety(){
  for(int i=0;i<3;i++){
@@ -816,7 +869,7 @@ dlgWideGo 517 505 42 22 130";
  Application.Exit();
  }
  static void Monitor(){
- try{Run();}catch(Exception ex){connected=false;Log("监测异常 · "+ErrorText(ex));Alert("监测已停止，请检查时长并重启助手。"+ex.Message);}
+ try{Run();}catch(Exception ex){connected=false;Log("监测异常 · "+ErrorText(ex));Alert("监测已停止，请检查时长并重启助手。"+ErrorText(ex));}
  }
  static void Shell(){
  LoadPrefs();
@@ -836,8 +889,8 @@ dlgWideGo 517 505 42 22 130";
  };
  menu.Items.Add(manualItem);
  ToolStripMenuItem diag=new ToolStripMenuItem("故障诊断");menu.Items.Add(diag);
- diag.DropDownItems.Add("导出最近一次诊断…",null,delegate{Export();});
- diag.DropDownItems.Add("查看最近 20 次记录",null,delegate{try{Directory.CreateDirectory("Reports");Process.Start("explorer.exe","\""+Path.Combine(homeDir,"Reports")+"\"");}catch(Exception exc){MessageBox.Show(ErrorText(exc));}});
+ diag.DropDownItems.Add("预览并保存本次启动的最近摘要…",null,delegate{Export();});
+ diag.DropDownItems.Add("本机详细记录（请勿公开）",null,delegate{try{Directory.CreateDirectory("Reports");Process.Start("explorer.exe","\""+Path.Combine(homeDir,"Reports")+"\"");}catch(Exception exc){MessageBox.Show(ErrorText(exc));}});
  diag.DropDownItems.Add(new ToolStripSeparator());
  diag.DropDownItems.Add("查看安装与清理结果",null,delegate{if(File.Exists("upgrade.txt"))Process.Start("notepad.exe","\""+Path.Combine(homeDir,"upgrade.txt")+"\"");});diag.DropDownItems.Add("查看运行日志",null,delegate{if(File.Exists("status.log"))Process.Start("notepad.exe","\""+Path.Combine(homeDir,"status.log")+"\"");});
  menu.Items.Add(new ToolStripSeparator());
@@ -867,6 +920,7 @@ dlgWideGo 517 505 42 22 130";
  [STAThread] static void Main(string[] args){
  if(args.Length!=0&&args[0]=="--offline"){
  try{
+ TestPrivacy();
  TestSafety();
  TestTemplates();
  var bits=new System.Text.StringBuilder();
@@ -874,7 +928,7 @@ dlgWideGo 517 505 42 22 130";
  bits.Append(y>=6&&y<20&&((x>=28&&x<34)||(x>=40&&x<46))?'1':'0');
  shapes.Add("pause",new string[]{"pause","0","0","74","26","150",bits.ToString()});
  TestButton();
- Console.WriteLine("PASS: cancellation, window coverage, templates and pause pixels");
+ Console.WriteLine("PASS: diagnostic privacy, cancellation, window coverage, templates and pause pixels");
  }catch(Exception err){Console.Error.WriteLine(err);Environment.ExitCode=1;}
  return;
  }

@@ -23,10 +23,34 @@ class Watch {
  static int Id(IntPtr a){int i;GetWindowThreadProcessId(a,out i);return i;}
  static void Check(bool ok,string msg){if(!ok)throw new Exception(msg);}
  static bool Key(int k){return GetAsyncKeyState(k)<0;}
- static bool Game(){
- var games=Process.GetProcessesByName("TslGame");
- foreach(var game in games)game.Dispose();
- return games.Length>0;
+ // An exit in another Windows session must never start a local pause.
+ // Mixed or unreadable snapshots also veto an operation already in progress.
+ enum GameState { Absent, Here, Blocked }
+ static GameState ClassifyGames(int current,int count,Func<int,int> readSession){
+ try{
+ for(int i=0;i<count;i++)if(readSession(i)!=current)return GameState.Blocked;
+ return count==0?GameState.Absent:GameState.Here;
+ }catch(InvalidOperationException){return GameState.Blocked;}
+ catch(System.ComponentModel.Win32Exception){return GameState.Blocked;}
+ catch(UnauthorizedAccessException){return GameState.Blocked;}
+ }
+ static GameState ReadGames(){
+ Process[] games;
+ try{games=Process.GetProcessesByName("TslGame");}
+ catch(InvalidOperationException){return GameState.Blocked;}
+ catch(System.ComponentModel.Win32Exception){return GameState.Blocked;}
+ catch(UnauthorizedAccessException){return GameState.Blocked;}
+ try{return ClassifyGames(sessionId,games.Length,i=>games[i].SessionId);}
+ finally{foreach(Process game in games)game.Dispose();}
+ }
+ static bool GameBlocksInput(){return ReadGames()!=GameState.Absent;}
+ sealed class ExitDetector {
+ public GameState Previous { get; private set; }
+ public bool Sample(GameState next){
+ bool exited=Previous==GameState.Here&&next==GameState.Absent;
+ Previous=next;
+ return exited;
+ }
  }
  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr a,out RECT z);
  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr a,ref Point p);
@@ -123,6 +147,7 @@ class Watch {
  case "已发送暂停且界面确认":return "点击后界面确认";
  case "界面已暂停，本轮未发送暂停":return "原已暂停";
  case "已取消 · 游戏重新启动":return "重连取消";
+ case "已取消 · 无法确认游戏会话":return "游戏会话不明取消";
  case "已取消 · 按下 Esc":return "手动取消";
  case "已取消 · NN 窗口已关闭或更换":return "窗口变化取消";
  default:return "未确认";
@@ -288,15 +313,16 @@ class Watch {
  // Owned by the monitor thread. An observed cancellation survives all retry slots.
  sealed class Cancellation {
  public string Reason { get; private set; }
- public bool Observe(bool game,bool escape,bool sameOwner){
- if(Reason==null)Reason=game?"游戏重新启动":escape?"按下 Esc":!sameOwner?"NN 窗口已关闭或更换":null;
+ public bool Observe(GameState game,bool escape,bool sameOwner){
+ if(Reason==null)Reason=game==GameState.Blocked?"无法确认游戏会话":
+ game==GameState.Here?"游戏重新启动":escape?"按下 Esc":!sameOwner?"NN 窗口已关闭或更换":null;
  return Reason!=null;
  }
  }
  static Cancellation cancellation;
  static bool Stop(){
  if(cancellation.Reason==null){
- bool game=Game(),escape=Key(27);
+ GameState game=ReadGames();bool escape=Key(27);
  if(!cancellation.Observe(game,escape,Id(win)==owner))return false;
  }
  string why=cancellation.Reason;
@@ -492,7 +518,7 @@ class Watch {
  if(successNotice)pendingTip="绝地求生已退出，NN 已显示「开启时长」。";
  }
  Log(pausedByUs?"暂停已确认":"时长已经暂停，无需操作");
- if(originalMini&&Id(win)==owner&&!Game()&&!Busy()&&Stamp()==stamp&&GetForegroundWindow()==win)Note("重新最小化请求已提交="+ShowWindowAsync(win,7));
+ if(originalMini&&Id(win)==owner&&!GameBlocksInput()&&!Busy()&&Stamp()==stamp&&GetForegroundWindow()==win)Note("重新最小化请求已提交="+ShowWindowAsync(win,7));
  }
  static bool Attempt(){
  moved=false;
@@ -597,7 +623,7 @@ class Watch {
  if(!IsIconic(win)&&GetForegroundWindow()==win){
  try{Locate();knownOff=M("panel")&&M("off");}catch{}
  }
- if(!knownOff&&!Game()){
+ if(!knownOff&&!GameBlocksInput()){
  pendingTip="连接 NN 已满 3 分钟，还没玩吃鸡。请看一眼时长是否还在扣，本次不会自动暂停。";
  Log("已提醒检查余额");
  }
@@ -687,7 +713,27 @@ dlgWideGo 517 505 42 22 130";
  lastSummary=casePath=lastScene=lastStop=status=nnVersion=writeFault=outcome="";
  context.Clear();attemptNumber=clickCount=pauseCount=0;
  }
+ static void TestSessions(){
+ GameState absent=ClassifyGames(7,0,i=>7),local=ClassifyGames(7,2,i=>7);
+ GameState foreign=ClassifyGames(7,1,i=>9);
+ Check(absent==GameState.Absent&&local==GameState.Here,"本会话识别失败");
+ Check(foreign==GameState.Blocked&&ClassifyGames(7,2,i=>i==0?7:9)==GameState.Blocked,"跨会话未拦截");
+ GameState unknown=ClassifyGames(7,2,delegate(int i){
+ if(i==1)throw new InvalidOperationException();
+ return 7;
+ });
+ Check(unknown==GameState.Blocked,"进程查询失败不能判为退游");
+ var detector=new ExitDetector();
+ Check(!detector.Sample(foreign)&&!detector.Sample(absent),"其他会话退游不应触发");
+ Check(!detector.Sample(local)&&!detector.Sample(unknown)&&!detector.Sample(absent),"查询中断后应取消");
+ Check(!detector.Sample(local)&&!detector.Sample(foreign)&&!detector.Sample(absent),"混合会话应解除等待");
+ Check(!detector.Sample(local)&&detector.Sample(absent)&&!detector.Sample(absent),"恢复后只应触发一次");
+ var attempt=new Cancellation();
+ Check(attempt.Observe(unknown,false,true)&&attempt.Observe(absent,false,true)
+ &&PublicResult("已取消 · "+attempt.Reason)=="游戏会话不明取消","会话异常必须取消后续重试");
+ }
  static void TestSafety(){
+ TestSessions();
  var oldSlot=new ManualSlot();
  var freshSlot=new ManualSlot();
  Check(oldSlot.Queue(oldSlot,100)&&!oldSlot.Queue(oldSlot,110),"同一请求应去重");
@@ -700,12 +746,12 @@ dlgWideGo 517 505 42 22 130";
 
  for(int i=0;i<3;i++){
  var current=new Cancellation();
- Check(!current.Observe(false,false,true),"正常状态不应取消");
- Check(current.Observe(i==0,i==1,i!=2),"重连、Esc 或更换窗口应取消");
+ Check(!current.Observe(GameState.Absent,false,true),"正常状态不应取消");
+ Check(current.Observe(i==0?GameState.Here:GameState.Absent,i==1,i!=2),"重连、Esc 或更换窗口应取消");
  string first=current.Reason;
- Check(current.Observe(false,false,true)&&current.Observe(true,true,false)&&current.Reason==first,"重试时丢失首次取消原因");
+ Check(current.Observe(GameState.Absent,false,true)&&current.Observe(GameState.Here,true,false)&&current.Reason==first,"重试时丢失首次取消原因");
  }
- Check(!new Cancellation().Observe(false,false,true),"新一轮应独立");
+ Check(!new Cancellation().Observe(GameState.Absent,false,true),"新一轮应独立");
  Point start=new Point(-110,20);
  foreach(Point blockedPoint in new Point[]{new Point(-110,20),new Point(-37,20),new Point(-110,45),new Point(-37,45),
  new Point(-73,20),new Point(-73,45),new Point(-110,33),new Point(-37,33),new Point(-73,33)}){
@@ -756,15 +802,19 @@ dlgWideGo 517 505 42 22 130";
  }
  try{nnVersion=FileVersionInfo.GetVersionInfo(client).FileVersion;}catch{nnVersion="未获取";}
  Note(Info());Log("已连接 NN · 等待启动 PUBG");
- bool armed=false,checkedOnce=false;
+ var detector=new ExitDetector();bool checkedOnce=false;
  Stopwatch session=Stopwatch.StartNew();
  for(;;){
  Thread.Sleep(350);
  if(Id(win)!=owner){manualSlot=null;Log("NN 已关闭，等待重新连接");break;}
- if(Game()){
- manualSlot=null;if(!armed)Log("游戏中 · 等待退出");
- armed=true;checkedOnce=true;continue;
+ GameState game=ReadGames(),prior=detector.Previous;
+ bool armed=detector.Sample(game);
+ if(game!=GameState.Absent){
+ manualSlot=null;checkedOnce=true;
+ if(prior!=game)Log(game==GameState.Here?"游戏中 · 等待退出":"游戏会话不明或有其他会话 · 请手动检查");
+ continue;
  }
+ if(prior==GameState.Blocked)Log("等待本会话启动 PUBG · 已跳过不确定的退游");
  // Only publish a fresh slot after observing an idle session. A pending
  // automatic exit must retain its full reconnect grace period.
  if(!armed&&manualSlot==null)manualSlot=new ManualSlot();
@@ -773,7 +823,7 @@ dlgWideGo 517 505 42 22 130";
  if(!checkedOnce&&session.ElapsedMilliseconds>=180000){checkedOnce=true;RescueNotice();}
  continue;
  }
- manualSlot=null;working=true;armed=false;checkedOnce=true;
+ manualSlot=null;working=true;checkedOnce=true;
  ProcessExit(manual);
  }
  }
@@ -920,10 +970,10 @@ dlgWideGo 517 505 42 22 130";
  ManualSlot menuSlot=null;
  menu.Opening+=delegate{
  menuSlot=manualSlot;
- manualItem.Enabled=menuSlot!=null&&!Game();
+ manualItem.Enabled=menuSlot!=null&&!GameBlocksInput();
  };
  manualItem.Click+=delegate{
- if(menuSlot==null||Game()||!menuSlot.Queue(manualSlot,Environment.TickCount)){tray.ShowBalloonTip(2500,"暂时不能补停","请确认已连接 NN、游戏已退出且助手空闲。",ToolTipIcon.Info);return;}
+ if(menuSlot==null||GameBlocksInput()||!menuSlot.Queue(manualSlot,Environment.TickCount)){tray.ShowBalloonTip(2500,"暂时不能补停","请确认已连接 NN、游戏已退出且助手空闲。",ToolTipIcon.Info);return;}
  manualItem.Enabled=false;
  };
  menu.Items.Add(manualItem);
@@ -942,11 +992,11 @@ dlgWideGo 517 505 42 22 130";
  string label=writeFault==""?status:writeFault;
  summary.Text=label.Length>34?label.Substring(0,34)+"…":label;
  tray.Text="退游助手 1.0.3 · "+(label.Length>45?label.Substring(0,45):label);
- if(menu.Visible&&(menuSlot!=manualSlot||Game()))manualItem.Enabled=false;
+ if(menu.Visible&&(menuSlot!=manualSlot||GameBlocksInput()))manualItem.Enabled=false;
  total.Text="累计自动暂停 "+countAuto+" 次";latest.Text=lastResult;
  string tip=Interlocked.Exchange(ref pendingTip,null);
  if(tip!=null)tray.ShowBalloonTip(3500,"退游助手",tip,ToolTipIcon.Info);
- if(inRound&&!reminder&&round.ElapsedMilliseconds>=remindAt&&!Game()){
+ if(inRound&&!reminder&&round.ElapsedMilliseconds>=remindAt&&!GameBlocksInput()){
  reminder=true;
  Alert("还没确认时长已经暂停。请检查 NN，若仍有红色「暂停时长」，请手动点击。助手会在空闲时继续检查。");
  }
@@ -967,7 +1017,7 @@ dlgWideGo 517 505 42 22 130";
  bits.Append(y>=6&&y<20&&((x>=28&&x<34)||(x>=40&&x<46))?'1':'0');
  shapes.Add("pause",new string[]{"pause","0","0","74","26","150",bits.ToString()});
  TestButton();
- Console.WriteLine("PASS: manual request isolation, diagnostic privacy, cancellation, window coverage, templates and pause pixels");
+ Console.WriteLine("PASS: session isolation, manual request isolation, diagnostic privacy, cancellation, window coverage, templates and pause pixels");
  }catch(Exception err){Console.Error.WriteLine(err);Environment.ExitCode=1;}
  return;
  }

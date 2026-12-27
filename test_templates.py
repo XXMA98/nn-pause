@@ -4,7 +4,7 @@ from pathlib import Path
 from PIL import Image
 from templates import build, layout
 
-class TemplateTests(unittest.TestCase):
+class LocalFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -14,7 +14,22 @@ class TemplateTests(unittest.TestCase):
             red = name in ("pause", "plain", "bottom", "end")
             im = Image.new("RGB", (w, h), (200, 30, 30) if red else (0, 0, 0))
             im.paste("white", (w // 2 if red else w // 3, 0, w, h))
+            if name == "pause":
+                im.paste((200, 30, 30), (0, 0, w, h))
+                im.paste("white", (16, 6, 56, 20))
             im.save(self.root / (name + ".png"))
+
+class TemplateTests(LocalFixture):
+    def test_rejects_bad_pause_border_and_nonwhite_glyph(self):
+        for background, glyph in [("black", "white"), ((200, 30, 30), "lime")]:
+            with self.subTest(background=background):
+                im = Image.new("RGB", (74, 26), background)
+                im.putpixel((2, 2), (200, 30, 30))
+                im.paste(glyph, (16, 6, 56, 20))
+                im.save(self.root / "pause.png")
+                with self.assertRaisesRegex(ValueError, "border or white"):
+                    build(self.root)
+                self.assertFalse(self.out.exists())
 
     def test_complete_no_overwrite(self):
         live = self.root / "shapes.txt"
@@ -41,7 +56,7 @@ class TemplateTests(unittest.TestCase):
 
     def test_identical_states(self):
         im = Image.new("RGB", (74, 26), "black")
-        im.paste("white", (37, 0, 74, 26))
+        im.paste("white", (16, 6, 56, 20))
         im.save(self.root / "off.png")
         with self.assertRaisesRegex(ValueError, "identical"):
             build(self.root)

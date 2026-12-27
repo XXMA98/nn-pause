@@ -9,7 +9,7 @@
 ```powershell
 Clear-Host
 python -m pip install Pillow
-python -m unittest -v test_templates
+python -m unittest discover -v
 python templates.py
 ```
 
@@ -41,4 +41,25 @@ python templates.py "$HOME\nn-local"
 
 ## 判读结果
 
-通过只代表格式、部分按钮底色和基本对比度符合预期，无法证明文字、按钮功能或计费状态正确。候选文件不会自动生效。当前预览版没有验证全部状态的实机流程，切勿直接把候选文件用于自动点击。反馈问题时仅附控件名称、尺寸、缩放和错误类别，省略本机路径。
+通过只代表格式、部分按钮底色、暂停按钮红边与白字、基本对比度符合预期，无法证明文字、按钮功能或计费状态正确。候选文件不会自动生效。当前预览版没有验证全部状态的实机流程，切勿直接把候选文件用于自动点击。反馈问题时仅附控件名称、尺寸、缩放和错误类别，省略本机路径。
+
+<a id="replay"></a>
+## 只读回放
+
+先按上文安装 Pillow。已有本机候选模板后，用**另一张**已有的游戏管理面板 PNG 检查它。只保留 100% 缩放的 1280 × 900 或 1280 × 1400 客户区，去掉标题栏、边框和桌面。请将图片留在仓库之外，不要上传。没有自己的素材，可以只运行上面的合成测试。
+
+```powershell
+Clear-Host
+python replay.py "$HOME\nn-local\shapes.candidate.txt" "$HOME\nn-local\panel-check.png"
+```
+
+| 输出 | 含义 | 退出码 |
+| --- | --- | --- |
+| PAUSE_LABEL | 图中按钮与“暂停时长”模板相符 | 0 |
+| OFF_LABEL | 图中按钮与“开启时长”模板相符 | 0 |
+| UNKNOWN 加原因 | 证据不足，检查对应区域 | 1 |
+| INVALID INPUT | 检查模板完整性、图片尺寸、格式与透明度 | 2 |
+
+出现 UNKNOWN 时，logo、panel、pubg、start、idleBottom 分别指向标志、管理面板、游戏条目、启动按钮和底部空闲按钮。timer 表示两种计时按钮均未匹配。pause-guard 表示红色边框不足 80% 或白字匹配分数低于 70。another-red-row 表示其他可见游戏行有大面积红色，需自行核对。
+
+回放固定使用参考坐标，不搜索偏移、不缩放、不扫描桌面，也不会修改输入文件或激活候选模板。它无法判断真实窗口归属、游戏重连、画面以外的其他加速或实际扣费。退出码 0 只表示识别到一种按钮外观，不能作为启动点击的依据。

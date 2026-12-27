@@ -16,9 +16,38 @@ def layout():
     return specs
 
 
+def pause_checks(image, bits):
+    """Mirror Watch.PausePixels for a 74 by 26 crop at native scale."""
+    edge = red = white = ink = matched = 0
+    rgb = image.convert("RGB")
+    for y in range(26):
+        for x in range(74):
+            r, g, b = rgb.getpixel((x, y))
+            if x < 5 or x >= 69 or y < 3 or y >= 23:
+                edge += 1
+                red += r >= 125 and r - g >= 60 and r - b >= 48
+            light = g >= 165 and b >= 145 and r >= 170
+            glyph = bits[y * 74 + x] == "1"
+            white += light
+            ink += glyph
+            matched += light and glyph
+    return 100 * red // edge, 200 * matched // max(1, white + ink)
+
+
 def mask(name, image, spec):
+    if image.format != "PNG" or image.n_frames != 1:
+        raise ValueError(f"{name}: expected a single PNG")
+    bits = pixels(name, image, spec)
+    if name == "pause":
+        edge, glyph = pause_checks(image, bits)
+        if edge < 80 or glyph < 70:
+            raise ValueError("pause: red border or white lettering failed")
+    return bits
+
+
+def pixels(name, image, spec):
     x, y, w, h, threshold = spec
-    if image.format != "PNG" or image.size != (w, h) or image.n_frames != 1:
+    if image.size != (w, h):
         raise ValueError(f"{name}: expected a single {w}x{h} PNG")
     rgba = image.convert("RGBA")
     if rgba.getchannel("A").getextrema() != (255, 255):

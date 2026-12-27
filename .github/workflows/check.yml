@@ -23,4 +23,4 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install Pillow
-      - run: python -m unittest -v test_templates
+      - run: python -m unittest discover -v

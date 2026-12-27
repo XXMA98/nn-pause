@@ -8,5 +8,5 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Compilation failed' }
     & $exe --offline
     if ($LASTEXITCODE -ne 0) { throw 'Button test failed' }
-    Write-Output 'PASS: synthetic pause, black and solid red samples'
+    Write-Output 'PASS: template validation, synthetic pause, black and solid red samples'
 } finally { Remove-Item -LiteralPath $build -Recurse -Force }

@@ -545,8 +545,88 @@ class Watch {
  }));
  t.IsBackground=true;t.Start();
  }
+ // Only geometry and green-channel thresholds. Pixel masks stay local.
+ const string TemplateLayout=@"logo 74 14 94 22 135
+tab 316 1306 24 22 120
+bottom 96 1305 120 24 150
+panel 25 170 73 18 150
+pause 253 251 74 26 165
+off 253 251 74 26 130
+title 606 718 68 22 150
+warning 468 752 344 16 200
+ok 524 822 48 24 130
+pubg 90 339 73 21 150
+start 234 348 92 26 130
+home 83 186 110 22 145
+box 460 545 85 23 150
+end 234 348 92 26 165
+dlgHead 461 363 81 23 150
+dlgText 461 431 314 20 150
+dlgGo 528 505 40 21 130
+plain 108 805 96 24 155
+idleTab 315 806 26 22 135
+idleBottom 96 805 119 24 130
+dlgWideHead 440 363 182 23 150
+dlgWideText 440 430 393 22 150
+dlgWideGo 517 505 42 22 130";
+ static void LoadTemplates(string path){
+ using(FileStream input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)){
+ Check(input.Length<=131072,"模板文件过大");
+ using(StreamReader reader=new StreamReader(input)){
+ ValidateTemplates(reader.ReadToEnd());
+ }
+ }
+ }
+ static void ValidateTemplates(string data){
+ var expected=new System.Collections.Generic.Dictionary<string,string>();
+ foreach(string row in TemplateLayout.Replace("\r","").Split('\n'))expected.Add(row.Split(' ')[0],row);
+ var next=new System.Collections.Generic.Dictionary<string,string[]>();
+ using(StringReader reader=new StringReader(data)){
+ string row;
+ while((row=reader.ReadLine())!=null){
+ string[] parts=row.Split(' ');
+ string key=parts[0], spec;
+ if(parts.Length!=7||!expected.TryGetValue(key,out spec)||!row.StartsWith(spec+" ",StringComparison.Ordinal)||next.ContainsKey(key))
+ throw new InvalidDataException("模板名称、位置或尺寸异常");
+ int size=int.Parse(parts[3])*int.Parse(parts[4]);
+ Check(parts[6].Length==size,"模板长度异常 "+key);
+ int ink=0;
+ foreach(char c in parts[6]){
+ if(c=='1')ink++;
+ else Check(c=='0',"模板字符异常 "+key);
+ }
+ Check(ink*100>=size*5&&ink*100<=size*95,"模板对比不足 "+key);
+ next.Add(key,parts);
+ }
+ }
+ Check(next.Count==expected.Count,"模板不完整");
+ Check(next["pause"][6]!=next["off"][6]&&next["end"][6]!=next["start"][6],"冲突状态使用了相同模板");
+ shapes=next;
+ }
+ static void TestTemplates(){
+ var fixture=new System.Text.StringBuilder();
+ foreach(string line in TemplateLayout.Replace("\r","").Split('\n')){
+ string[] fields=line.Split(' ');
+ int count=int.Parse(fields[3])*int.Parse(fields[4]);
+ fixture.Append(line).Append(' ');
+ int phase=fields[0]=="pause"||fields[0]=="start"?1:0;
+ for(int i=0;i<count;i++)fixture.Append((i+phase)%2==0?'1':'0');
+ fixture.AppendLine();
+ }
+ string good=fixture.ToString();
+ ValidateTemplates(good);
+ var valid=shapes;
+ string first=good.Substring(0,good.IndexOf('\n')+1);
+ foreach(string bad in new string[]{good.Substring(first.Length),good+first,good.Replace("logo 74 ","logo 75 "),
+ good.Replace("1010","101x"),good.Replace("1010","0000"),good.Replace("idleTab ","unknown "),
+ good.Replace(valid["pause"][6],valid["off"][6])}){
+ bool rejected=false;
+ try{ValidateTemplates(bad);}catch(Exception){rejected=true;}
+ Check(rejected&&Object.ReferenceEquals(valid,shapes),"损坏模板未被安全拒绝");
+ }
+ shapes.Clear();
+ }
  static void Run(){
- foreach(string line in File.ReadAllLines("shapes.txt")){string[] a=line.Split(' ');shapes.Add(a[0],a);}
  for(;;){
  connected=false;Log("1.0.3 · 等待连接 NN 绝地求生主页");
  Stopwatch bindTimer=Stopwatch.StartNew();
@@ -747,6 +827,7 @@ class Watch {
  }
  if(args.Length!=0&&args[0]=="--offline"){
  try{
+ TestTemplates();
  var bits=new System.Text.StringBuilder();
  for(int y=0;y<26;y++)for(int x=0;x<74;x++)
  bits.Append(y>=6&&y<20&&((x>=28&&x<34)||(x>=40&&x<46))?'1':'0');
@@ -756,6 +837,7 @@ class Watch {
  return;
  }
  if(!File.Exists("shapes.txt")){MessageBox.Show("缺少本机识别模板。助手不会启动 NN 或点击。");return;}
+ LoadTemplates("shapes.txt");
  bool upgrade=args.Length>0&&args[0]=="--upgrade";
  bool first;using(Mutex m=new Mutex(true,"Local\\NNPause01",out first)){
  if(!first&&upgrade){MessageBox.Show("旧助手仍在运行。请退出所有蓝色暂停图标或旧版黑窗，再打开桌面联合入口。","1.0.3 尚未运行");return;}
@@ -767,10 +849,7 @@ class Watch {
  }catch(Exception ex){if(args.Length!=0&&args[0]=="--test"){File.WriteAllText("test-error.txt",ex.ToString());Environment.ExitCode=1;}else MessageBox.Show(ex.Message,"NN 退游助手");}
  }
  static void SelfTest(){
- foreach(string line in File.ReadAllLines("shapes.txt")){
- string[] p=line.Split(' ');Check(p[6].Length==int.Parse(p[3])*int.Parse(p[4]),p[0]);shapes.Add(p[0],p);
- }
- Check(shapes.Count==23,"模板数量");
+ LoadTemplates("shapes.txt");
  string oldDir=Directory.GetCurrentDirectory();
  string probe=Path.Combine(oldDir,"logtest-"+Guid.NewGuid().ToString("N"));
  Directory.CreateDirectory(probe);

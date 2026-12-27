@@ -10,3 +10,7 @@ running-*.txt
 test-error.txt
 upgrade.txt
 logtest-*/
+shapes*.txt
+local-templates/
+*.png
+__pycache__/

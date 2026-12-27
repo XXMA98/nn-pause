@@ -140,15 +140,25 @@ class Watch {
  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr a);
  static void Guard(){
  Point p=Point.Empty;
+ if(cancellation!=null&&(Stop()||GetForegroundWindow()!=win))throw new Shift(cancellation.Reason??"NN 已失去前台");
  Check(Id(win)==owner,"绑定失效，请重启助手");
  Check(IsWindowVisible(win)&&!IsIconic(win),"NN 已隐藏或最小化");
  Check(GetClientRect(win,out r)&&ClientToScreen(win,ref p),"无法获取 NN 位置");
  if(p!=origin)throw new Shift("窗口位置变化");
  if(r.right!=w||r.bottom!=h)throw new Shift("窗口大小变化");
- Check(!Key(27),"已取消");
+ if(cancellation==null)Check(!Key(27),"已取消");
  }
  static Point At(int x,int y){return new Point(origin.X+x,origin.Y+y);}
  static bool Own(Point p){return GetAncestor(WindowFromPoint(p),2)==win;}
+ // Sample corners, edge midpoints and center, including the actual matched offset.
+ static bool AreaClear(Point start,int width,int height,Func<Point,bool> owns){
+ if(width<1||height<1)return false;
+ for(int j=0;j<3;j++)for(int i=0;i<3;i++){
+ Point p=new Point(start.X+(i==2?width-1:i*width/2),start.Y+(j==2?height-1:j*height/2));
+ if(!owns(p))return false;
+ }
+ return true;
+ }
  static int blocked;
  static string blockReason="";
  static double scale=1;
@@ -216,7 +226,10 @@ class Watch {
  int p=4*((row+j)*width+i)+1;
  for(int col=0;col<a;col++,p+=4)if((raw[p]>t)!=(s[6][row*a+col]=='1'))bad++;
  }
- if(bad<=max){hits[name]=new Point(S(x+i-d+a/2),S(y+j-d+b/2));return true;}
+ if(bad<=max){
+ if(!AreaClear(At(S(x+i-d),S(y+j-d)),S(a),S(b),Own)){blocked++;return false;}
+ hits[name]=new Point(S(x+i-d+a/2),S(y+j-d+b/2));return true;
+ }
  }
  return false;
  }}
@@ -239,9 +252,21 @@ class Watch {
  static void Deadline(){
  if(round.ElapsedMilliseconds>=finishAt)throw new TimeoutException();
  }
+ // Owned by the monitor thread. An observed cancellation survives all retry slots.
+ sealed class Cancellation {
+ public string Reason { get; private set; }
+ public bool Observe(bool game,bool escape,bool sameOwner){
+ if(Reason==null)Reason=game?"游戏重新启动":escape?"按下 Esc":!sameOwner?"NN 窗口已关闭或更换":null;
+ return Reason!=null;
+ }
+ }
+ static Cancellation cancellation;
  static bool Stop(){
- string why=Game()?"游戏重新启动":Key(27)?"按下 Esc":Id(win)!=owner?"NN 窗口已关闭或更换":"";
- if(why=="")return false;
+ if(cancellation.Reason==null){
+ bool game=Game(),escape=Key(27);
+ if(!cancellation.Observe(game,escape,Id(win)==owner))return false;
+ }
+ string why=cancellation.Reason;
  if(why!=lastStop)Note("停止操作 · "+why);
  lastStop=why;outcome="已取消 · "+why;return true;
  }
@@ -260,6 +285,10 @@ class Watch {
  }
  static string State(){
  Guard();blocked=0;blockReason="";hits.Clear();
+ string scene=ReadScene();
+ return blocked>0?"部分区域被遮挡":scene;
+ }
+ static string ReadScene(){
  if(M("dlgWideHead")&&M("dlgWideText")&&M("dlgWideGo"))return sentEnd?"停止加速并结束游戏 · 继续":"待手动确认";
  if(M("dlgHead")&&M("dlgText")&&M("dlgGo"))return sentEnd?"继续":"待手动确认";
  if(M("box")&&M("title")&&M("warning")&&M("ok"))return pausedByUs?"确定暂停":"待手动确认";
@@ -273,14 +302,13 @@ class Watch {
  if(M("pause")&&M("idleBottom")&&!OtherActive())return "暂停时长";
  }
  if(home&&(M("idleTab")||M("tab")))return "展开管理";
- if(blocked>0)return "部分区域被遮挡";
  return "无法排除其他加速或界面变化";
  }
  static bool OtherActive(){
  // Look for a second red control in a visible game row.
  for(int y=453;y<Math.Min(1100,(int)(h/scale)-115);y+=92){
  Point p=At(S(230),S(y-11));
- if(!Own(p)||!Own(new Point(p.X+S(96),p.Y+S(21)))){blockReason="其他游戏按钮区域被遮挡 y="+y;return true;}
+ if(!AreaClear(p,S(96),S(22),Own)){blockReason="其他游戏按钮区域被遮挡 y="+y;return true;}
  using(Bitmap b=new Bitmap(S(96),S(22))){
  using(Graphics g=Graphics.FromImage(b))g.CopyFromScreen(p,Point.Empty,b.Size);
  int red=0,n=0;
@@ -315,7 +343,7 @@ class Watch {
  int width=S(74),height=S(26);
  Point start=new Point(p.X-S(37),p.Y-S(13));
  reason="按钮区域被遮挡";
- if(!Own(start)||!Own(new Point(start.X+width-1,start.Y+height-1))||!Own(p))return false;
+ if(!AreaClear(start,width,height,Own)||!Own(p))return false;
  using(Bitmap raw=new Bitmap(width,height))
  using(Bitmap normalized=new Bitmap(74,26)){
  using(Graphics g=Graphics.FromImage(raw))g.CopyFromScreen(start,Point.Empty,raw.Size);
@@ -326,7 +354,7 @@ class Watch {
  }
  static void CheckPointer(Point p){
  Guard();
- if(Game())throw new Shift("检测到吃鸡重新启动");
+ if(blocked>0)throw new Shift("识别区域被遮挡");
  if(Busy())throw new Shift("按键、鼠标键或设置窗口正在使用");
  if(Cursor.Position!=p)throw new Shift("鼠标位置已改变");
  if(Stamp()!=stamp)throw new Shift("系统输入时间已改变");
@@ -346,7 +374,7 @@ class Watch {
  p=second;
  }
  Guard();
- if(Busy()||Stamp()!=stamp||!Own(p)||Game())throw new Shift("定位时有输入、窗口遮挡或游戏重启");
+ if(GetForegroundWindow()!=win||Busy()||Stamp()!=stamp||!Own(p))throw new Shift("定位时有输入、窗口遮挡或游戏重启");
  MovePointer(p);
  if(pause){
  string detail="";
@@ -384,7 +412,7 @@ class Watch {
  static Point originalPointer,placedPointer;
  static bool moved;
  static void MovePointer(Point p){
- if(Stamp()!=stamp||Busy()||Stop())throw new Shift("用户操作或游戏重启");
+ if(Stop()||GetForegroundWindow()!=win||!Own(p)||Stamp()!=stamp||Busy())throw new Shift("用户操作、窗口变化或游戏重启");
  if(!moved)originalPointer=Cursor.Position;
  else if(Cursor.Position!=placedPointer)throw new Shift("鼠标位置变化");
  placedPointer=p;moved=true;
@@ -393,7 +421,7 @@ class Watch {
  static void RestorePointer(){
  if(!moved)return;
  moved=false;
- if(!Busy()&&Stamp()==stamp&&Cursor.Position==placedPointer&&!Game()&&!Key(27)){
+ if(!Stop()&&!Busy()&&Stamp()==stamp&&Cursor.Position==placedPointer&&GetForegroundWindow()==win&&Own(placedPointer)){
  Cursor.Position=originalPointer;stamp=Stamp();
  Log("本轮结束 · 鼠标归位，未点击");
  }
@@ -431,7 +459,7 @@ class Watch {
  if(successNotice)pendingTip="绝地求生已退出，NN 已显示「开启时长」。";
  }
  Log(pausedByUs?"暂停已确认":"时长已经暂停，无需操作");
- if(originalMini&&Id(win)==owner&&!Game()&&!Busy()&&Stamp()==stamp)Note("重新最小化请求已提交="+ShowWindowAsync(win,7));
+ if(originalMini&&Id(win)==owner&&!Game()&&!Busy()&&Stamp()==stamp&&GetForegroundWindow()==win)Note("重新最小化请求已提交="+ShowWindowAsync(win,7));
  }
  static bool Attempt(){
  moved=false;
@@ -450,8 +478,10 @@ class Watch {
  if(!IsWindowVisible(win)||IsIconic(win)||Stop()){Note("未进入识别 · 可见="+IsWindowVisible(win)+" · 最小化="+IsIconic(win));return false;}
  if(Busy())throw new Shift("按键或设置窗口正在使用");
  if(Stamp()!=stamp)throw new Shift("系统输入时间变化");
- Fit();SetForegroundWindow(win);Thread.Sleep(350);
- if(GetForegroundWindow()!=win)SetWindowPos(win,IntPtr.Zero,0,0,0,0,19);
+ Fit();
+ if(Stop()||Busy()||Stamp()!=stamp)return false;
+ SetForegroundWindow(win);Thread.Sleep(350);
+ if(GetForegroundWindow()!=win)throw new Shift("NN 未获得前台，稍后重试");
  var tries=new System.Collections.Generic.Dictionary<string,int>();
  string last="";
  Stopwatch since=Stopwatch.StartNew();
@@ -472,8 +502,8 @@ class Watch {
  }
  continue;
  }
- if(a=="已完成"){Thread.Sleep(400);if(State()==a){RestorePointer();Complete();return true;}continue;}
- if(a=="部分区域被遮挡"&&i==4){SetWindowPos(win,IntPtr.Zero,0,0,0,0,19);continue;}
+ if(a=="已完成"){Thread.Sleep(400);if(State()==a){RestorePointer();if(Stop())return false;Complete();return true;}continue;}
+ if(a=="部分区域被遮挡")throw new Shift("识别区域被遮挡，稍后重试");
  int x=0,y=0;
  switch(a){
  case "结束游戏":x=152;y=h-83;break;
@@ -501,8 +531,9 @@ class Watch {
  static void ProcessExit(bool manual){
  manualRound=manual;pausedByUs=false;sentEnd=false;originalMini=IsIconic(win);
  remindAt=LimitMs;finishAt=Math.Max(300000,remindAt)+12000;
- round.Restart();reminder=false;inRound=true;BeginReport();
+ cancellation=new Cancellation();
  try{
+ round.Restart();reminder=false;inRound=true;BeginReport();
  Log(manual?"手动暂停 · 等待空闲":"已退游 · 预留 15 秒重新连接");
  var times=new System.Collections.Generic.SortedSet<int>();
  times.Add(manual?0:15000);times.Add(30000);times.Add(remindAt);times.Add(120000);times.Add(Math.Max(300000,remindAt));
@@ -525,7 +556,7 @@ class Watch {
  }
  Log("本次未确认暂停，请手动检查");
  }catch(TimeoutException){lastStop="等待空闲超时";Log("超时，请手动检查时长");}
- finally{inRound=false;EndReport();working=false;reminder=false;}
+ finally{inRound=false;cancellation=null;EndReport();working=false;reminder=false;}
  }
  static void RescueNotice(){
  // Read visible controls only. No activation, mouse movement or clicks.
@@ -602,6 +633,23 @@ dlgWideGo 517 505 42 22 130";
  Check(next.Count==expected.Count,"模板不完整");
  Check(next["pause"][6]!=next["off"][6]&&next["end"][6]!=next["start"][6],"冲突状态使用了相同模板");
  shapes=next;
+ }
+ static void TestSafety(){
+ for(int i=0;i<3;i++){
+ var current=new Cancellation();
+ Check(!current.Observe(false,false,true),"正常状态不应取消");
+ Check(current.Observe(i==0,i==1,i!=2),"重连、Esc 或更换窗口应取消");
+ string first=current.Reason;
+ Check(current.Observe(false,false,true)&&current.Observe(true,true,false)&&current.Reason==first,"重试时丢失首次取消原因");
+ }
+ Check(!new Cancellation().Observe(false,false,true),"新一轮应独立");
+ Point start=new Point(-110,20);
+ foreach(Point blockedPoint in new Point[]{new Point(-110,20),new Point(-37,20),new Point(-110,45),new Point(-37,45),
+ new Point(-73,20),new Point(-73,45),new Point(-110,33),new Point(-37,33),new Point(-73,33)}){
+ Check(!AreaClear(start,74,26,delegate(Point p){return p!=blockedPoint;}),"遮挡漏检");
+ }
+ Check(AreaClear(start,74,26,delegate(Point p){return new Rectangle(start,new Size(74,26)).Contains(p);}),"采样越界");
+ Check(!AreaClear(start,0,26,delegate(Point p){return true;}),"空区域不应通过");
  }
  static void TestTemplates(){
  var fixture=new System.Text.StringBuilder();
@@ -817,23 +865,25 @@ dlgWideGo 517 505 42 22 130";
  try{Application.Run();}finally{heartbeat.Stop();tray.Visible=false;tray.Dispose();menu.Dispose();}
  }
  [STAThread] static void Main(string[] args){
- SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
- try{
- Directory.SetCurrentDirectory(homeDir);
- if(args.Length!=0&&args[0]=="--test"){
- SelfTest();
- File.WriteAllText("selftest-103.txt","1.0.3");
- return;
- }
  if(args.Length!=0&&args[0]=="--offline"){
  try{
+ TestSafety();
  TestTemplates();
  var bits=new System.Text.StringBuilder();
  for(int y=0;y<26;y++)for(int x=0;x<74;x++)
  bits.Append(y>=6&&y<20&&((x>=28&&x<34)||(x>=40&&x<46))?'1':'0');
  shapes.Add("pause",new string[]{"pause","0","0","74","26","150",bits.ToString()});
  TestButton();
+ Console.WriteLine("PASS: cancellation, window coverage, templates and pause pixels");
  }catch(Exception err){Console.Error.WriteLine(err);Environment.ExitCode=1;}
+ return;
+ }
+ SetProcessDPIAware();Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+ try{
+ Directory.SetCurrentDirectory(homeDir);
+ if(args.Length!=0&&args[0]=="--test"){
+ SelfTest();
+ File.WriteAllText("selftest-103.txt","1.0.3");
  return;
  }
  if(!File.Exists("shapes.txt")){MessageBox.Show("缺少本机识别模板。助手不会启动 NN 或点击。");return;}

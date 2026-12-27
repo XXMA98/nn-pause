@@ -688,6 +688,16 @@ dlgWideGo 517 505 42 22 130";
  context.Clear();attemptNumber=clickCount=pauseCount=0;
  }
  static void TestSafety(){
+ var oldSlot=new ManualSlot();
+ var freshSlot=new ManualSlot();
+ Check(oldSlot.Queue(oldSlot,100)&&!oldSlot.Queue(oldSlot,110),"同一请求应去重");
+ Check(!freshSlot.Take(120),"重连后不应继承旧窗口请求");
+ Check(!oldSlot.Queue(freshSlot,130)&&!freshSlot.Queue(null,130),"过期菜单或游戏中不能补停");
+ Check(freshSlot.Queue(freshSlot,200)&&!freshSlot.Take(2200)&&!freshSlot.Take(2201),"超时请求应丢弃");
+ Check(freshSlot.Queue(freshSlot,int.MaxValue-100)&&freshSlot.Take(int.MinValue+250)
+       &&!freshSlot.Take(int.MinValue+251),"跨计时器回绕只能领取一次");
+ Check(!freshSlot.Queue(oldSlot,2400),"旧菜单不可向新连接排队");
+
  for(int i=0;i<3;i++){
  var current=new Cancellation();
  Check(!current.Observe(false,false,true),"正常状态不应取消");
@@ -729,7 +739,7 @@ dlgWideGo 517 505 42 22 130";
  }
  static void Run(){
  for(;;){
- connected=false;Log("1.0.3 · 等待连接 NN 绝地求生主页");
+ manualSlot=null;Log("1.0.3 · 等待连接 NN 绝地求生主页");
  Stopwatch bindTimer=Stopwatch.StartNew();
  for(;;){
  Thread.Sleep(400);
@@ -745,30 +755,54 @@ dlgWideGo 517 505 42 22 130";
  }catch(Exception ex){if(bindTimer.ElapsedMilliseconds>30000){Note("尝试连接异常 · "+ex.GetType().Name);bindTimer.Restart();}continue;}
  }
  try{nnVersion=FileVersionInfo.GetVersionInfo(client).FileVersion;}catch{nnVersion="未获取";}
- Note(Info());connected=true;Log("已连接 NN · 等待启动 PUBG");
+ Note(Info());Log("已连接 NN · 等待启动 PUBG");
  bool armed=false,checkedOnce=false;
  Stopwatch session=Stopwatch.StartNew();
  for(;;){
  Thread.Sleep(350);
- if(Id(win)!=owner){Log("NN 已关闭，等待重新连接");break;}
+ if(Id(win)!=owner){manualSlot=null;Log("NN 已关闭，等待重新连接");break;}
  if(Game()){
- Interlocked.Exchange(ref request,0);if(!armed)Log("游戏中 · 等待退出");
+ manualSlot=null;if(!armed)Log("游戏中 · 等待退出");
  armed=true;checkedOnce=true;continue;
  }
- bool manual=Interlocked.Exchange(ref request,0)==1;
+ // Only publish a fresh slot after observing an idle session. A pending
+ // automatic exit must retain its full reconnect grace period.
+ if(!armed&&manualSlot==null)manualSlot=new ManualSlot();
+ bool manual=!armed&&manualSlot.Take(Environment.TickCount);
  if(!armed&&!manual){
  if(!checkedOnce&&session.ElapsedMilliseconds>=180000){checkedOnce=true;RescueNotice();}
  continue;
  }
- working=true;armed=false;checkedOnce=true;
+ manualSlot=null;working=true;armed=false;checkedOnce=true;
  ProcessExit(manual);
  }
  }
  }
  static volatile string status="等待连接 NN";
  static volatile int IdleMs=5000,LimitMs=60000;
- static int request;
- static volatile bool connected,editing,working;
+ // A menu keeps the exact idle interval it opened in. Late UI callbacks can
+ // only write into that old slot, never into a replacement connection.
+ sealed class ManualSlot {
+ internal const uint MaxAgeMs=2000;
+ readonly object gate=new object();
+ bool pending;
+ int queued;
+ internal bool Queue(ManualSlot active,int now){
+ lock(gate){
+ if(this!=active||pending)return false;
+ queued=now;pending=true;return true;
+ }
+ }
+ internal bool Take(int now){
+ lock(gate){
+ if(!pending)return false;
+ pending=false;
+ return unchecked((uint)(now-queued))<MaxAgeMs;
+ }
+ }
+ }
+ static volatile ManualSlot manualSlot;
+ static volatile bool editing,working;
  static NotifyIcon tray;
  static Form options;
  static System.Windows.Forms.Timer heartbeat;
@@ -869,7 +903,7 @@ dlgWideGo 517 505 42 22 130";
  Application.Exit();
  }
  static void Monitor(){
- try{Run();}catch(Exception ex){connected=false;Log("监测异常 · "+ErrorText(ex));Alert("监测已停止，请检查时长并重启助手。"+ErrorText(ex));}
+ try{Run();}catch(Exception ex){manualSlot=null;Log("监测异常 · "+ErrorText(ex));Alert("监测已停止，请检查时长并重启助手。"+ErrorText(ex));}
  }
  static void Shell(){
  LoadPrefs();
@@ -883,9 +917,14 @@ dlgWideGo 517 505 42 22 130";
  menu.Items.Add(total);menu.Items.Add(latest);menu.Items.Add(new ToolStripSeparator());
  menu.Items.Add("时间设置…",null,delegate{Preferences();});
  manualItem=new ToolStripMenuItem("现在就帮我暂停加速时长");
+ ManualSlot menuSlot=null;
+ menu.Opening+=delegate{
+ menuSlot=manualSlot;
+ manualItem.Enabled=menuSlot!=null&&!Game();
+ };
  manualItem.Click+=delegate{
- if(Game()||!connected||working){tray.ShowBalloonTip(2500,"暂时不能补停","请确认已连接 NN、游戏已退出且助手空闲。",ToolTipIcon.Info);return;}
- Interlocked.Exchange(ref request,1);
+ if(menuSlot==null||Game()||!menuSlot.Queue(manualSlot,Environment.TickCount)){tray.ShowBalloonTip(2500,"暂时不能补停","请确认已连接 NN、游戏已退出且助手空闲。",ToolTipIcon.Info);return;}
+ manualItem.Enabled=false;
  };
  menu.Items.Add(manualItem);
  ToolStripMenuItem diag=new ToolStripMenuItem("故障诊断");menu.Items.Add(diag);
@@ -903,7 +942,7 @@ dlgWideGo 517 505 42 22 130";
  string label=writeFault==""?status:writeFault;
  summary.Text=label.Length>34?label.Substring(0,34)+"…":label;
  tray.Text="退游助手 1.0.3 · "+(label.Length>45?label.Substring(0,45):label);
- manualItem.Enabled=connected&&!working&&!Game();
+ if(menu.Visible&&(menuSlot!=manualSlot||Game()))manualItem.Enabled=false;
  total.Text="累计自动暂停 "+countAuto+" 次";latest.Text=lastResult;
  string tip=Interlocked.Exchange(ref pendingTip,null);
  if(tip!=null)tray.ShowBalloonTip(3500,"退游助手",tip,ToolTipIcon.Info);
@@ -928,7 +967,7 @@ dlgWideGo 517 505 42 22 130";
  bits.Append(y>=6&&y<20&&((x>=28&&x<34)||(x>=40&&x<46))?'1':'0');
  shapes.Add("pause",new string[]{"pause","0","0","74","26","150",bits.ToString()});
  TestButton();
- Console.WriteLine("PASS: diagnostic privacy, cancellation, window coverage, templates and pause pixels");
+ Console.WriteLine("PASS: manual request isolation, diagnostic privacy, cancellation, window coverage, templates and pause pixels");
  }catch(Exception err){Console.Error.WriteLine(err);Environment.ExitCode=1;}
  return;
  }

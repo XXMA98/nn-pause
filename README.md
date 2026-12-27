@@ -1,6 +1,6 @@
 # NN Pause · NN 退游助手
 
-A Windows tray reminder for PUBG players using NN. The standalone reminder uses process names only. It never clicks, captures the screen or changes billing. Automatic pausing is a separate source preview.
+A Windows tray reminder for PUBG players using NN. The standalone reminder checks local process metadata. It never clicks, captures the screen or changes billing. Automatic pausing is a separate source preview.
 
 退出 PUBG 后，还得记得检查 NN 有没有继续计时。这里有两个独立程序。两者都无法查询真实扣费，请以客户端显示为准。
 
@@ -16,7 +16,9 @@ A Windows tray reminder for PUBG players using NN. The standalone reminder uses 
 3. 双击 `NNPauseReminder.exe`。在任务栏通知区域找到信息图标，右键选择“测试通知”。若系统关闭通知或开启勿扰，弹窗可能不会出现，右键菜单仍可查看状态。
 4. 结束使用时选择“退出提醒”。删除解压目录即可移除，不会创建开机启动项。
 
-提醒程序每秒检查当前 Windows 会话的 `nn.exe` 和 `TslGame.exe`。只有同时检测到两者，才会等待游戏退出。游戏消失后，若 NN 仍在运行，程序会再等 15 秒。期间重连就重新等待退游，NN 退出则取消本次提醒。每次退游最多请求一次通知。
+提醒程序每秒检查当前 Windows 会话的 `nn.exe` 和 `TslGame.exe`。只有同时检测到两者，才会等待游戏退出。游戏消失后，若 NN 仍在运行，程序会再等 15 秒。期间重连就重新等待退游。每次退游最多请求一次通知。
+
+如果 NN 在两次检查之间关掉又重开，旧倒计时会取消。提醒版只在内存里比对 NN 的进程编号和启动时间。若有多个同名进程，至少要有一个从最后一次检测到游戏到倒计时结束一直存在。途中新出现的进程不能接替旧进程。
 
 检测到进程不代表正在扣费。仅开着 NN、启动提醒前已退游、进程改名或两次轮询间的短暂变化，都可能影响提醒。进程检查出错时会放弃当前判断，直到再次同时检测到两者。提醒版不读取桌面、不写诊断日志、不发送数据，也不会启动或操作 NN。请勿与自动暂停版同时使用，以免收到多余提醒。
 

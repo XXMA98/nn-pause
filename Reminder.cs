@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Threading;
 using System.Windows.Forms;
+using Clients = System.Collections.Generic.HashSet<System.Tuple<int, long>>;
 
 // This executable is built independently of Watch.cs and never reads templates.
 internal sealed class ExitReminder
@@ -12,12 +13,22 @@ internal sealed class ExitReminder
     internal Phase Current { get; private set; }
     private long deadline;
 
-    internal bool Sample(long now, bool nn, bool game)
+    // Remember only NN processes seen alongside the game. A replacement
+    // process must not inherit the countdown even if Windows reuses its PID.
+    private readonly Clients continuous = new Clients();
+
+    internal bool Sample(long now, Clients nn, bool game)
     {
-        if (!nn)
-            Current = Phase.Waiting;
-        else if (game)
+        if (game && nn.Count > 0)
+        {
+            continuous.Clear();
+            continuous.UnionWith(nn);
             Current = Phase.Playing;
+            return false;
+        }
+        continuous.IntersectWith(nn);
+        if (continuous.Count == 0)
+            Current = Phase.Waiting;
         else if (Current == Phase.Playing)
         {
             deadline = now + GraceMs;
@@ -28,14 +39,13 @@ internal sealed class ExitReminder
             Current = Phase.Notified;
             return true;
         }
-        else if (Current == Phase.Unavailable)
-            Current = Phase.Waiting;
         return false;
     }
 
     internal void Invalidate()
     {
         // A failed process query is not evidence of a game exit.
+        continuous.Clear();
         Current = Phase.Unavailable;
     }
 
@@ -80,6 +90,23 @@ internal sealed class ReminderTray : ApplicationContext
         timer.Start();
     }
 
+    private Clients CurrentClients()
+    {
+        var clients = new Clients();
+        Process[] matches = Process.GetProcessesByName("nn");
+        try
+        {
+            foreach (Process p in matches)
+                if (p.SessionId == session)
+                    clients.Add(Tuple.Create(p.Id, p.StartTime.ToUniversalTime().Ticks));
+            return clients;
+        }
+        finally
+        {
+            foreach (Process p in matches) p.Dispose();
+        }
+    }
+
     private bool Running(string name)
     {
         Process[] matches = Process.GetProcessesByName(name);
@@ -100,12 +127,13 @@ internal sealed class ReminderTray : ApplicationContext
         bool notify = false;
         try
         {
-            bool nn = Running("nn");
-            bool game = nn && Running("TslGame");
+            Clients nn = CurrentClients();
+            bool game = nn.Count > 0 && Running("TslGame");
             notify = reminder.Sample(clock.ElapsedMilliseconds, nn, game);
         }
         catch (InvalidOperationException) { reminder.Invalidate(); }
         catch (System.ComponentModel.Win32Exception) { reminder.Invalidate(); }
+        catch (UnauthorizedAccessException) { reminder.Invalidate(); }
         status.Text = reminder.Status(clock.ElapsedMilliseconds);
         icon.Text = "NN 退游提醒 · " + status.Text;
         if (notify)
@@ -136,25 +164,61 @@ internal static class ReminderProgram
     private static void Test()
     {
         var r = new ExitReminder();
-        Require(!r.Sample(0, true, false) && !r.Sample(30000, true, false), "NN alone");
-        Require(!r.Sample(31000, false, true) && !r.Sample(50000, true, false), "no overlap");
-        Require(!r.Sample(51000, true, true) && !r.Sample(52000, true, false), "arm");
+        var none = new Clients();
+        var nn = new Clients { Tuple.Create(7, 100L) };
+        Require(!r.Sample(0, nn, false) && !r.Sample(30000, nn, false), "NN alone");
+        Require(!r.Sample(31000, none, true) && !r.Sample(50000, nn, false), "no overlap");
+        Require(!r.Sample(51000, nn, true) && !r.Sample(52000, nn, false), "arm");
         Require(r.Current == ExitReminder.Phase.Grace && r.Status(52000).Contains("15"), "countdown");
-        Require(!r.Sample(66999, true, false), "early notice");
-        Require(!r.Sample(67000, true, true), "reconnect wins at deadline");
-        Require(!r.Sample(68000, true, false) && !r.Sample(82999, true, false), "fresh grace");
-        Require(r.Sample(83000, true, false) && !r.Sample(93000, true, false), "once");
-        Require(!r.Sample(94000, true, true) && !r.Sample(95000, true, false)
-                && r.Sample(112000, true, false), "new game and delayed tick");
-        r.Sample(113000, true, true);
-        r.Sample(114000, true, false);
-        Require(!r.Sample(129000, false, false) && !r.Sample(131000, true, false), "NN closed");
-        r.Sample(132000, true, true);
-        r.Sample(133000, true, false);
+        Require(!r.Sample(66999, nn, false), "early notice");
+        Require(!r.Sample(67000, nn, true), "reconnect wins at deadline");
+        Require(!r.Sample(68000, nn, false) && !r.Sample(82999, nn, false), "fresh grace");
+        Require(r.Sample(83000, nn, false) && !r.Sample(93000, nn, false), "once");
+        Require(!r.Sample(94000, nn, true) && !r.Sample(95000, nn, false)
+                && r.Sample(112000, nn, false), "new game and delayed tick");
+        r.Sample(113000, nn, true);
+        r.Sample(114000, nn, false);
+        Require(!r.Sample(129000, none, false) && !r.Sample(131000, nn, false), "NN closed");
+        r.Sample(132000, nn, true);
+        r.Sample(133000, nn, false);
         r.Invalidate();
-        Require(r.Current == ExitReminder.Phase.Unavailable && !r.Sample(150000, true, false), "query failure");
-        Require(!r.Sample(151000, true, true) && !r.Sample(152000, true, false)
-                && r.Sample(167000, true, false), "recovery");
+        Require(r.Current == ExitReminder.Phase.Unavailable && !r.Sample(150000, nn, false), "query failure");
+        Require(!r.Sample(151000, nn, true) && !r.Sample(152000, nn, false)
+                && r.Sample(167000, nn, false), "recovery");
+    }
+
+    private static void TestClientContinuity()
+    {
+        var r = new ExitReminder();
+        var original = Tuple.Create(7, 100L);
+        var helper = Tuple.Create(8, 200L);
+        var first = new Clients { original };
+        var both = new Clients { original, helper };
+        var restarted = new Clients { Tuple.Create(7, 300L) };
+        var other = new Clients { helper };
+
+        r.Sample(0, first, true);
+        Require(!r.Sample(1000, restarted, false) && r.Current == ExitReminder.Phase.Waiting,
+                "NN replaced before first exit observation");
+        r.Sample(2000, first, true);
+        r.Sample(3000, first, false);
+        Require(!r.Sample(18000, restarted, false) && r.Current == ExitReminder.Phase.Waiting,
+                "PID reused at deadline");
+        r.Sample(20000, first, true);
+        r.Sample(21000, both, false);
+        Require(!r.Sample(36000, other, false), "new helper cannot inherit grace");
+        r.Sample(40000, both, true);
+        r.Sample(41000, other, false);
+        Require(r.Sample(56000, new Clients { Tuple.Create(8, 200L) }, false),
+                "one original process survived");
+        r.Sample(60000, first, true);
+        r.Sample(61000, first, false);
+        Require(!r.Sample(76000, restarted, true) && !r.Sample(77000, restarted, false)
+                && r.Sample(92000, restarted, false), "new client and reconnect");
+        r.Sample(93000, first, true);
+        r.Invalidate();
+        Require(!r.Sample(94000, first, false) && r.Current == ExitReminder.Phase.Waiting,
+                "failed query drops the original processes");
     }
 
     [STAThread]
@@ -163,7 +227,8 @@ internal static class ReminderProgram
         if (args.Length == 1 && args[0] == "--offline")
         {
             Test();
-            Console.WriteLine("PASS: reminder timing, reconnect, deduplication, NN exit and recovery");
+            TestClientContinuity();
+            Console.WriteLine("PASS: reminder timing, reconnect, deduplication, NN restart, exit and recovery");
             return 0;
         }
         if (args.Length != 0) return 2;

@@ -1,0 +1,12 @@
+*.log
+*.exe
+*.ini
+*.lnk
+*.tmp
+Reports/
+client.txt
+selftest-*.txt
+running-*.txt
+test-error.txt
+upgrade.txt
+logtest-*/

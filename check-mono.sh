@@ -7,3 +7,6 @@ trap 'rm -rf -- "$build"' EXIT
 mcs -langversion:5 -r:System.Windows.Forms.dll -r:System.Drawing.dll \
     -out:"$build/Check.exe" Watch.cs
 mono "$build/Check.exe" --offline
+mcs -langversion:5 -r:System.Windows.Forms.dll -r:System.Drawing.dll \
+    -out:"$build/Reminder.exe" Reminder.cs
+mono "$build/Reminder.exe" --offline

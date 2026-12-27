@@ -1,10 +1,26 @@
 # NN Pause · NN 退游助手
 
-A Windows tray helper for PUBG players who use NN. It waits for a reconnect and an idle desktop before trying to pause the NN timer. This source preview includes an offline test. Live automation needs local UI templates, which are not distributed here.
+A Windows tray reminder for PUBG players using NN. The standalone reminder uses process names only. It never clicks, captures the screen or changes billing. Automatic pausing is a separate source preview.
 
-退出《绝地求生》后，按时计费的加速器可能还在运行。助手监测 TslGame 进程，默认给重连留出 15 秒，同时要求桌面连续空闲 5 秒。处理时会恢复 NN 窗口并移动鼠标。重新开局或按住 Esc 可取消本轮。
+退出 PUBG 后，还得记得检查 NN 有没有继续计时。这里有两个独立程序。两者都无法查询真实扣费，请以客户端显示为准。
 
-**目前是源码预览版。** 公开代码基于个人版 1.0.3，未附带客户端界面模板、图标、个人配置或安装器。没有本地模板时，常规启动会提前退出。请勿用模拟数据驱动真实点击。项目独立开发，与 NN 和 PUBG 官方无关联。
+| 程序 | 用途 | 是否需要界面模板 |
+| --- | --- | --- |
+| 退游提醒（Reminder.cs） | 等待重连后发通知，由你手动检查时长 | 不需要 |
+| 自动暂停源码预览（Watch.cs） | 识别 NN 窗口并尝试操作鼠标 | 需要 23 个本机模板 |
+
+## 先试退游提醒
+
+1. 在 64 位 Windows 上[下载源码 ZIP](https://github.com/XXMA98/nn-pause/archive/refs/heads/main.zip)，解压到有写入权限的新文件夹。需要系统自带的 .NET Framework 4.x 编译器，无须安装 Python。
+2. 双击 `build-reminder.cmd`。脚本只编译同目录的 `Reminder.cs`，生成 `NNPauseReminder.exe` 后停止。它不会替换已有同名文件。
+3. 双击 `NNPauseReminder.exe`。在任务栏通知区域找到信息图标，右键选择“测试通知”。若系统关闭通知或开启勿扰，弹窗可能不会出现，右键菜单仍可查看状态。
+4. 结束使用时选择“退出提醒”。删除解压目录即可移除，不会创建开机启动项。
+
+提醒程序每秒检查当前 Windows 会话的 `nn.exe` 和 `TslGame.exe`。只有同时检测到两者，才会等待游戏退出。游戏消失后，若 NN 仍在运行，程序会再等 15 秒。期间重连就重新等待退游，NN 退出则取消本次提醒。每次退游最多请求一次通知。
+
+检测到进程不代表正在扣费。仅开着 NN、启动提醒前已退游、进程改名或两次轮询间的短暂变化，都可能影响提醒。进程检查出错时会放弃当前判断，直到再次同时检测到两者。提醒版不读取桌面、不写诊断日志、不发送数据，也不会启动或操作 NN。请勿与自动暂停版同时使用，以免收到多余提醒。
+
+本项目独立开发，与 NN 和 PUBG 官方无关联。提醒版已用 Mono 做离线测试，Windows 通知显示仍待实机验证。
 
 ## 离线检查
 
@@ -17,19 +33,23 @@ Clear-Host
 
 在装有 Mono、mcs、System.Windows.Forms 和 libgdiplus 的 Linux 环境中，可以运行 `bash check-mono.sh`。该环境仅用于离线测试。
 
-两个脚本都会在临时目录编译 Watch.cs，并运行同一组自检。测试覆盖取消后再次检查、遮挡采样、模板损坏和合成暂停按钮。离线分支会在加载 Windows 桌面功能前返回，不打开 NN、启动游戏或移动鼠标。测试不能证明真实客户端兼容性或计费状态。
+两个脚本分别编译 Reminder.cs 和 Watch.cs，在临时目录运行离线自检。测试覆盖通知去重、重连取消、查询失败、遮挡采样、模板损坏和合成暂停按钮。离线分支会在加载 Windows 桌面功能前返回，不打开 NN、启动游戏或移动鼠标。测试不能证明真实客户端兼容性或计费状态。
 
-## 本机模板
+## 自动暂停源码预览
+
+以下内容仅适用于 Watch.cs。程序基于个人版 1.0.3，未附带客户端界面模板、图标、个人配置或安装器。退游后默认预留 15 秒重连，并要求桌面连续空闲 5 秒。处理时会恢复 NN 窗口并移动鼠标。请勿用模拟数据驱动真实点击。
+
+### 本机模板
 
 已有控件小图的开发者可以按[本机模板指南](LOCAL_TEMPLATES.md)生成候选文件。只想体验识别流程时，可以直接运行合成测试，无须 NN 截图。生成器不会覆盖现用模板或启用自动点击。
 
 常规启动会先检查 23 个模板的名称、坐标、尺寸、阈值、位串和对比度。遇到缺项、重复、格式错误或关键状态掩码完全相同，助手会在打开客户端前退出。通过检查仍需人工确认每张图的真实含义。
 
-## 用静态图片检查识别结果
+### 用静态图片检查识别结果
 
 [只读回放](LOCAL_TEMPLATES.md#replay)可以从本机候选模板和另一张游戏管理面板 PNG 中识别“暂停时长”或“开启时长”的外观。它不连接客户端，也不会移动鼠标。缺少必要控件、检测到其他游戏行的红色按钮或暂停按钮边框异常时，工具会给出无法判断的原因。
 
-## 怎样判断能否点击
+### 怎样判断能否点击
 
 每次退游处理都会单独记录取消原因。一旦检测到游戏重启、Esc 按下或绑定窗口换了进程，本轮剩余的重试会取消。松开 Esc 不会恢复本轮操作。检测通过轮询完成，两个检查点之间的短暂变化可能漏过。
 
@@ -39,4 +59,4 @@ Clear-Host
 
 ## 开发方向
 
-优先补充重连取消和窗口遮挡测试。欢迎提交使用合成图案的测试用例。代码使用 MIT 许可，详见 LICENSE。
+欢迎反馈 Windows 版本、系统通知设置和提醒是否成功。欢迎提交使用合成图案的测试用例。代码使用 MIT 许可，详见 LICENSE。
